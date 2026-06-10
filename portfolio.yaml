@@ -1,0 +1,14 @@
+# Target portfolio weights, in percent. Must include "cash" and sum to exactly 100.
+targets:
+  cash: 40
+  NVDA: 10
+  TSLA: 10
+  GOOGL: 10
+  AVGO: 5
+  MSFT: 25
+
+settings:
+  min_order_krw: 10000      # skip trades smaller than this (dust)
+  band_pct: 0.5             # skip if |drift| is under 0.5 percentage points
+  max_order_krw: 5000000    # refuse the plan if any single order exceeds this
+  max_turnover_pct: 50      # refuse if |sells| + |buys| exceed 50% of portfolio value
