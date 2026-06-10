@@ -14,7 +14,10 @@ from rich.console import Console
 from toss_rebalancer import api
 from toss_rebalancer.client import TossClient, TossError
 from toss_rebalancer.config import ConfigError, load_config
+from toss_rebalancer.engine import PlanError
+from toss_rebalancer.executor import SafetyGateError
 from toss_rebalancer.settings import Settings
+from toss_rebalancer.snapshot import SnapshotError
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 console = Console()
@@ -39,7 +42,7 @@ def _run(main: Callable[[TossClient], Awaitable[None]]) -> None:
 
     try:
         asyncio.run(wrapper())
-    except (TossError, ConfigError) as exc:
+    except (TossError, ConfigError, SnapshotError, PlanError, SafetyGateError) as exc:
         console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(1) from exc
 

@@ -61,7 +61,8 @@ def make_run_id(now: datetime | None = None) -> str:
 def make_client_order_id(order: PlannedOrder, run_id: str) -> str:
     """Stable within a run (safe to resend on a transient retry), unique
     across runs. Must match ^[A-Za-z0-9_-]{1,36}$."""
-    raw = f"rb-{run_id}-{order.side[0]}-{order.symbol}"
+    symbol = order.symbol.replace(".", "_")
+    raw = f"rb-{run_id}-{order.side[0]}-{symbol}"
     return "".join(c for c in raw if c.isalnum() or c in "_-")[:36]
 
 
@@ -101,6 +102,30 @@ async def run_safety_gates(
             raise SafetyGateError(
                 f"turnover {turnover_pct:.1f}% exceeds max_turnover_pct "
                 f"{settings.max_turnover_pct}%"
+            )
+
+    for order in (o for o in plan.orders if o.side is Side.SELL):
+        position = plan.snapshot.positions.get(order.symbol)
+        if (
+            position is None
+            or position.quantity <= 0
+            or position.value_native <= 0
+        ):
+            raise SafetyGateError(
+                f"cannot verify sellable quantity for {order.symbol}; "
+                "position data is missing or invalid"
+            )
+        sellable = await api.get_sellable_quantity(client, order.symbol)
+        if sellable.sellable_quantity is None:
+            raise SafetyGateError(
+                f"cannot verify sellable quantity for {order.symbol}; "
+                "endpoint returned no sellableQuantity"
+            )
+        required_quantity = order.amount_usd / (position.value_native / position.quantity)
+        if sellable.sellable_quantity < required_quantity:
+            raise SafetyGateError(
+                f"sellable quantity for {order.symbol} is {sellable.sellable_quantity}, "
+                f"below required {required_quantity}"
             )
 
     if not force:

@@ -17,7 +17,7 @@ from toss_rebalancer.executor import (
     order_body,
     run_safety_gates,
 )
-from toss_rebalancer.snapshot import PortfolioSnapshot
+from toss_rebalancer.snapshot import PortfolioSnapshot, PositionView
 
 from .conftest import BASE_URL, error_envelope, make_settings, no_sleep, result, token_body
 
@@ -87,6 +87,15 @@ def test_client_order_id_charset_and_length():
     assert len(make_client_order_id(long, "20260610120000abcd")) <= 36
 
 
+def test_client_order_id_preserves_dotted_symbol_distinction():
+    run_id = "20260610120000abcd"
+    dotted = make_client_order_id(planned("BRK.B", Side.SELL, "10"), run_id)
+    plain = make_client_order_id(planned("BRKB", Side.SELL, "10"), run_id)
+
+    assert dotted != plain
+    assert dotted == "rb-20260610120000abcd-S-BRK_B"
+
+
 def test_order_body_shape():
     body = order_body(planned("NVDA", Side.BUY, "123.45"), "run1")
     assert body == {
@@ -129,6 +138,47 @@ async def test_gate_market_closed_blocks_and_force_bypasses():
             with pytest.raises(SafetyGateError, match="not open"):
                 await run_safety_gates(client, plan, make_config())
             await run_safety_gates(client, plan, make_config(), force=True)
+
+
+async def test_gate_checks_all_sellable_quantities_before_any_orders():
+    plan = make_plan([planned("AAPL", Side.SELL, "100"), planned("MSFT", Side.SELL, "50")])
+    plan.snapshot.positions["AAPL"] = PositionView(
+        symbol="AAPL",
+        quantity=Decimal("10"),
+        currency="USD",
+        value_native=Decimal("100"),
+        value_krw=Decimal("100000"),
+        tradeable=True,
+    )
+    plan.snapshot.positions["MSFT"] = PositionView(
+        symbol="MSFT",
+        quantity=Decimal("10"),
+        currency="USD",
+        value_native=Decimal("50"),
+        value_krw=Decimal("50000"),
+        tradeable=True,
+    )
+
+    async with httpx.AsyncClient() as http:
+        with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
+            mock.post("/oauth2/token").respond(200, json=token_body())
+            mock.get("/api/v1/market-calendar/US").respond(
+                200, json=result({"today": {"open": True}})
+            )
+            mock.get("/api/v1/sellable-quantity", params={"symbol": "AAPL"}).respond(
+                200, json=result({"symbol": "AAPL", "sellableQuantity": "10"})
+            )
+            mock.get("/api/v1/sellable-quantity", params={"symbol": "MSFT"}).respond(
+                200, json=result({"symbol": "MSFT", "sellableQuantity": "1"})
+            )
+            orders_route = mock.post("/api/v1/orders").respond(
+                200, json=result({"orderId": "should-not-submit"})
+            )
+
+            with pytest.raises(SafetyGateError, match="sellable quantity"):
+                await run_safety_gates(make_client(http), plan, make_config())
+
+            assert orders_route.call_count == 0
 
 
 async def test_sell_failure_aborts_before_buys():
